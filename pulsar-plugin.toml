@@ -1,0 +1,14 @@
+# The `pulsar.ai` plugin's descriptor. A project enables or disables it in its
+# Pulsar.toml (`[plugins]`); disabled, the agent chat offers none of these
+# providers. The chat itself is built into the editor. Its root crate carries
+# this file (`pulsar_plugins::installed!`).
+id = "pulsar.ai"
+name = "AI Providers"
+description = "The language model providers the agent chat connects to"
+enabled_by_default = true
+requires = []
+
+# The plugin's root crate (the package in this directory): the one place it
+# registers everything it contributes. An editor tool: a game never links it.
+root = "ai_plugin"
+editor_only = true
