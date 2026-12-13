@@ -1,14 +1,18 @@
 use agent_chat_core::{
     ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatRole, ModelDescriptor, ToolCall,
 };
-use anyhow::{anyhow, Context};
-use reqwest::blocking::Client;
-use serde_json::{json, Value};
+use anyhow::{Context, anyhow};
+use reqwest::{
+    StatusCode,
+    blocking::{Client, RequestBuilder},
+};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 mod stream;
 
 const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 /// A message's content blocks are numbered from 0; an index past this is a
@@ -41,6 +45,13 @@ impl AnthropicProvider {
             client: http_client()?,
             api_key,
         })
+    }
+
+    fn models_request(&self) -> RequestBuilder {
+        self.client
+            .get(ANTHROPIC_MODELS_URL)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
     }
 
     fn resolve_model(request_model: &str) -> String {
@@ -136,11 +147,6 @@ impl AnthropicProvider {
         }
         if let Some(sys) = &system {
             payload["system"] = json!(sys);
-        }
-        if let Some(temperature) = request.temperature {
-            payload["temperature"] = json!(temperature);
-        } else if let Some(top_p) = request.top_p {
-            payload["top_p"] = json!(top_p);
         }
 
         if request.enable_tool_calls && !request.tools.is_empty() {
@@ -294,36 +300,24 @@ impl ChatProvider for AnthropicProvider {
             ));
         }
         let response = self
-            .client
-            .get("https://api.anthropic.com/v1/messages")
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
+            .models_request()
             .send()
-            .map_err(|e| anyhow::anyhow!("Failed to connect to Anthropic: {e}"))?;
-        if response.status().as_u16() == 200 || response.status().as_u16() == 400 {
-            // 400 means the request body was empty/malformed but the key is valid
-            Ok(())
-        } else if response.status().as_u16() == 401 {
-            Err(anyhow::anyhow!("Anthropic API key is invalid or expired"))
-        } else {
-            Err(anyhow::anyhow!(
-                "Anthropic API returned {}: {}",
-                response.status(),
-                response.text().unwrap_or_default()
-            ))
+            .context("Failed to connect to Anthropic")?;
+        match response.status() {
+            status if status.is_success() => Ok(()),
+            StatusCode::UNAUTHORIZED => Err(anyhow!("Anthropic API key is invalid or expired")),
+            StatusCode::FORBIDDEN => Err(anyhow!(
+                "Anthropic denied access to the Models API for this key"
+            )),
+            status => Err(anyhow!("Anthropic connection test failed ({status})")),
         }
     }
 
     fn models(&self) -> anyhow::Result<Vec<ModelDescriptor>> {
         let response = self
-            .client
-            .get("https://api.anthropic.com/v1/models")
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .header("content-type", "application/json")
+            .models_request()
             .send()
-            .map_err(|e| anyhow::anyhow!("Failed to fetch Anthropic models: {e}"))?;
+            .context("Failed to fetch Anthropic models")?;
         if !response.status().is_success() {
             return Err(anyhow::anyhow!(
                 "Anthropic models API {}: {}",
