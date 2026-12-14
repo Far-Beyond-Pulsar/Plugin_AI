@@ -17,7 +17,7 @@ pub(crate) fn build_openai_payload(request: &ChatRequest, stream: bool) -> anyho
         .messages
         .iter()
         .map(|msg| {
-            let mut m = json!({ "role": map_role(msg.role), "content": msg.content });
+            let mut m = json!({ "role": map_role(msg.role), "content": msg.openai_content() });
             if let Some(tid) = &msg.tool_call_id {
                 m["tool_call_id"] = json!(tid);
             }

@@ -12,6 +12,9 @@ pub(crate) fn build_ollama_payload(request: &ChatRequest, stream: bool) -> Value
         let mut m = serde_json::Map::new();
         m.insert("role".into(), json!(map_role(msg.role)));
         m.insert("content".into(), json!(msg.content));
+        if !msg.images.is_empty() {
+            m.insert("images".into(), json!(msg.images.iter().map(|image| &image.data).collect::<Vec<_>>()));
+        }
         if !msg.tool_calls.is_empty() {
             m.insert("tool_calls".into(), json!(msg.tool_calls.iter().map(|c| json!({ "function": { "name": c.name, "arguments": c.arguments_json } })).collect::<Vec<_>>()));
         }

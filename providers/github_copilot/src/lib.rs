@@ -83,7 +83,7 @@ impl GithubCopilotProvider {
             .map(|message| {
                 let mut msg = json!({
                     "role": Self::map_role(message.role),
-                    "content": message.content,
+                    "content": message.openai_content(),
                 });
                 if let Some(tool_call_id) = &message.tool_call_id {
                     msg["tool_call_id"] = json!(tool_call_id);

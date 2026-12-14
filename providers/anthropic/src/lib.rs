@@ -81,7 +81,7 @@ impl AnthropicProvider {
                 ChatRole::User => {
                     out_messages.push(json!({
                         "role": "user",
-                        "content": message.content,
+                        "content": message.anthropic_content(),
                     }));
                 }
 

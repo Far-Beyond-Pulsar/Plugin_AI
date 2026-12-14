@@ -156,7 +156,7 @@ impl ChatProvider for GeminiProvider {
             .map(|message: &ChatMessage| {
                 json!({
                     "role": Self::map_role(message.role),
-                    "content": message.content,
+                    "content": message.openai_content(),
                 })
             })
             .collect();
@@ -234,7 +234,7 @@ impl ChatProvider for GeminiProvider {
             .map(|message: &ChatMessage| {
                 json!({
                     "role": Self::map_role(message.role),
-                    "content": message.content,
+                    "content": message.openai_content(),
                 })
             })
             .collect();
