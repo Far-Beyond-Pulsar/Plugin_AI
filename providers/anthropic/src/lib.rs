@@ -1,12 +1,12 @@
 use agent_chat_core::{
     ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatRole, ModelDescriptor, ToolCall,
 };
-use anyhow::{Context, anyhow};
+use anyhow::{anyhow, Context};
 use reqwest::{
-    StatusCode,
     blocking::{Client, RequestBuilder},
+    StatusCode,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::time::Duration;
 
 mod stream;
