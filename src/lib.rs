@@ -8,19 +8,49 @@
 
 use agent_chat_core::{AgentProviderRegistration, ProviderCrate};
 
+rust_i18n::i18n!("locales", fallback = "en");
+
+mod text;
+
 pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // The providers state their configuration text in English; the chat
+    // translates it where shown (`text`).
+    p.add(pulsar_plugins::Translations {
+        origin: p.origin(),
+        translate: text::translate,
+    });
     // Id and place in the chat's list.
     offer(p, "agent.openai", 0, agent_provider_openai::provider);
     offer(p, "agent.opencode", 10, agent_provider_opencode::provider);
     offer(p, "agent.anthropic", 20, agent_provider_anthropic::provider);
     offer(p, "agent.gemini", 30, agent_provider_gemini::provider);
-    offer(p, "agent.github_copilot", 40, agent_provider_github_copilot::provider);
-    offer(p, "agent.aws_bedrock", 50, agent_provider_aws_bedrock::provider);
+    offer(
+        p,
+        "agent.github_copilot",
+        40,
+        agent_provider_github_copilot::provider,
+    );
+    offer(
+        p,
+        "agent.aws_bedrock",
+        50,
+        agent_provider_aws_bedrock::provider,
+    );
     offer(p, "agent.vertex_ai", 60, agent_provider_vertex_ai::provider);
-    offer(p, "agent.demo_random", 70, agent_provider_demo_random::provider);
-    offer(p, "agent.docker_model_runner", 80, agent_provider_docker_model_runner::provider);
+    offer(
+        p,
+        "agent.demo_random",
+        70,
+        agent_provider_demo_random::provider,
+    );
+    offer(
+        p,
+        "agent.docker_model_runner",
+        80,
+        agent_provider_docker_model_runner::provider,
+    );
 }
 
 fn offer(
