@@ -10,9 +10,10 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 mod stream;
+#[cfg(test)]
+mod tests;
 
-const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_MODELS_URL: &str = "https://api.anthropic.com/v1/models";
+const ANTHROPIC_URL: &str = "https://api.anthropic.com";
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 /// A message's content blocks are numbered from 0; an index past this is a
@@ -36,6 +37,8 @@ const ANTHROPIC_MODEL_ENV: &str = "PULSAR_ANTHROPIC_MODEL";
 
 pub struct AnthropicProvider {
     client: Client,
+    /// Where the API is: the tests put a server of their own here.
+    url: String,
     api_key: String,
 }
 
@@ -43,13 +46,14 @@ impl AnthropicProvider {
     pub fn new(api_key: String) -> anyhow::Result<Self> {
         Ok(Self {
             client: http_client()?,
+            url: ANTHROPIC_URL.to_string(),
             api_key,
         })
     }
 
     fn models_request(&self) -> RequestBuilder {
         self.client
-            .get(ANTHROPIC_MODELS_URL)
+            .get(format!("{}/v1/models", self.url))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
     }
@@ -358,7 +362,7 @@ impl ChatProvider for AnthropicProvider {
 
         let response = self
             .client
-            .post(ANTHROPIC_MESSAGES_URL)
+            .post(format!("{}/v1/messages", self.url))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .header("content-type", "application/json")
@@ -416,7 +420,7 @@ impl ChatProvider for AnthropicProvider {
 
         let response = self
             .client
-            .post(ANTHROPIC_MESSAGES_URL)
+            .post(format!("{}/v1/messages", self.url))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .header("content-type", "application/json")
