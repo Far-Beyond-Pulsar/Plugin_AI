@@ -13,8 +13,6 @@ const TEXTS: &[(&str, &str)] = &[
     ("API Key", "AiProvider.Label.ApiKey"),
     ("Endpoint URL", "AiProvider.Label.Endpoint"),
     ("GitHub Token", "AiProvider.Label.GitHubToken"),
-    ("AWS Configuration", "AiProvider.Label.Aws"),
-    ("Google Cloud Configuration", "AiProvider.Label.Google"),
     (
         "Your Anthropic API key (sk-ant-...)",
         "AiProvider.Text.AnthropicKey",
@@ -23,14 +21,6 @@ const TEXTS: &[(&str, &str)] = &[
     (
         "GitHub personal access token with Copilot access",
         "AiProvider.Text.CopilotToken",
-    ),
-    (
-        "AWS Bedrock uses standard AWS credential chain (env vars, ~/.aws, IAM roles)",
-        "AiProvider.Text.Bedrock",
-    ),
-    (
-        "Vertex AI uses standard GCP credential chain (gcloud auth, GOOGLE_APPLICATION_CREDENTIALS)",
-        "AiProvider.Text.Vertex",
     ),
     (
         "Optional. Leave empty if the server doesn't require one",
