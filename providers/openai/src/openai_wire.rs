@@ -3,7 +3,7 @@
 use agent_chat_core::{ChatRequest, ChatResponse, ToolCall};
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 
 use crate::roles::map_role;
 use crate::transport::stream_error;
@@ -196,13 +196,14 @@ fn parse_stream_tool_calls(events: &[Value]) -> Vec<ToolCall> {
 }
 
 pub(crate) fn read_stream_response(
-    response: reqwest::blocking::Response,
+    response: impl Read,
     on_chunk: &mut dyn FnMut(String),
 ) -> anyhow::Result<ChatResponse> {
     let mut events = Vec::new();
     let mut chunks = Vec::new();
     let mut full = String::new();
     let mut fr = None;
+    let mut done = false;
     for line in BufReader::new(response).lines() {
         let line = line?;
         let line = line.trim();
@@ -214,6 +215,7 @@ pub(crate) fn read_stream_response(
         };
         let data = data.trim();
         if data == "[DONE]" {
+            done = true;
             break;
         }
         let ev: Value = serde_json::from_str(data)?;
@@ -257,6 +259,14 @@ pub(crate) fn read_stream_response(
         if fr.is_some() {
             break;
         }
+    }
+    // A finished answer says why it stopped, or ends with `[DONE]` (some
+    // servers send only that). Without either the connection ended part way,
+    // and what arrived must not pass for the whole answer.
+    if fr.is_none() && !done {
+        return Err(anyhow!(
+            "chat API stream ended before the answer was complete"
+        ));
     }
     let tcs = parse_stream_tool_calls(&events);
     Ok(ChatResponse {

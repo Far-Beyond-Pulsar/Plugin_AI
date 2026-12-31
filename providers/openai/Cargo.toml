@@ -11,5 +11,10 @@ reqwest = { workspace = true, features = ["blocking", "charset", "http2", "json"
 serde_json.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+tokio.workspace = true
+wiremock.workspace = true
+
 [lints]
 workspace = true

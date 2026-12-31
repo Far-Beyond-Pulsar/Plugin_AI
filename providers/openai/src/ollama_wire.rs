@@ -3,7 +3,7 @@
 use agent_chat_core::{ChatRequest, ChatResponse, ToolCall};
 use anyhow::anyhow;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 
 use crate::roles::map_role;
 
@@ -118,7 +118,7 @@ pub(crate) fn parse_ollama_response(raw: Value) -> anyhow::Result<ChatResponse> 
 }
 
 pub(crate) fn read_ollama_stream(
-    response: reqwest::blocking::Response,
+    response: impl Read,
     on_chunk: &mut dyn FnMut(String),
 ) -> anyhow::Result<ChatResponse> {
     let mut events = Vec::new();
@@ -127,6 +127,7 @@ pub(crate) fn read_ollama_stream(
     let mut fr = None;
     let mut tcs = Vec::new();
     let mut n = 1;
+    let mut finished = false;
     for line in BufReader::new(response).lines() {
         let line = line?;
         let line = line.trim();
@@ -160,8 +161,15 @@ pub(crate) fn read_ollama_stream(
         let done = ev.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
         events.push(ev);
         if done {
+            finished = true;
             break;
         }
+    }
+    // The last line says `done`; without it the connection ended part way.
+    if !finished {
+        return Err(anyhow!(
+            "ollama stream ended before the answer was complete"
+        ));
     }
     Ok(ChatResponse {
         assistant_message: if full.is_empty() { None } else { Some(full) },
