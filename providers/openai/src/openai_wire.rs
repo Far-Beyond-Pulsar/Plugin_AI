@@ -184,7 +184,7 @@ fn parse_stream_tool_calls(events: &[Value]) -> Vec<ToolCall> {
             let args = if p.args.trim().is_empty() {
                 json!({})
             } else {
-                serde_json::from_str(&p.args).unwrap_or_else(|_| Value::String(p.args))
+                serde_json::from_str(&p.args).unwrap_or(Value::String(p.args))
             };
             Some(ToolCall {
                 id,
