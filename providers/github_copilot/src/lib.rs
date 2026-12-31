@@ -1,46 +1,17 @@
-use agent_chat_core::{
-    ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatRole, ModelDescriptor, ToolCall,
-};
+use agent_chat_core::{ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
+use agent_openai_wire::{http_client, read_stream, reply, request_payload, Stream};
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
-use std::time::Duration;
 
 const GITHUB_MODELS_CHAT_URL: &str = "https://models.github.ai/inference/chat/completions";
 const GITHUB_API_VERSION: &str = "2026-03-10";
 
-/// Streams number their partial tool calls from 0; an index past this is a
-/// malformed stream, not a call list, and must not size a `Vec`.
-const MAX_STREAM_TOOL_CALLS: usize = 256;
-
-/// The blocking client. `Client::new()` gives every wait 30 s, which the
-/// first byte of a long generation exceeds. The blocking client applies
-/// `timeout` to each wait for the server (the response, then each body
-/// read), not to the whole request, so this keeps a slow stream open as long
-/// as the server keeps sending, and still fails a stalled one.
-fn http_client() -> anyhow::Result<Client> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .context("building HTTP client")
-}
-
-/// The message of a top-level `error` a server sends as a stream event
-/// instead of an HTTP error status.
-fn stream_error(event: &Value) -> Option<String> {
-    let error = event.get("error")?;
-    Some(match error {
-        Value::Null => return None,
-        Value::String(message) => message.clone(),
-        Value::Object(fields) => fields
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map_or_else(|| error.to_string(), str::to_string),
-        _ => error.to_string(),
-    })
-}
+/// How the event stream of GitHub Models is read: reasoning is shown too.
+const STREAM: Stream = Stream {
+    api: "GitHub Models",
+    reasoning: true,
+};
 
 const GITHUB_MODEL_ENV: &str = "PULSAR_GITHUB_MODEL";
 
@@ -63,16 +34,6 @@ impl GithubCopilotProvider {
         })
     }
 
-    fn map_role(role: ChatRole) -> &'static str {
-        match role {
-            ChatRole::System => "system",
-            ChatRole::User => "user",
-            ChatRole::Assistant => "assistant",
-            ChatRole::Tool => "tool",
-            ChatRole::AgentEvent => "system",
-        }
-    }
-
     fn resolve_model(request_model: &str) -> String {
         if let Ok(env_model) = std::env::var(GITHUB_MODEL_ENV) {
             let trimmed = env_model.trim().to_string();
@@ -83,108 +44,16 @@ impl GithubCopilotProvider {
         request_model.to_string()
     }
 
-    fn build_messages_payload(messages: &[ChatMessage]) -> Vec<Value> {
-        messages
-            .iter()
-            .map(|message| {
-                let mut msg = json!({
-                    "role": Self::map_role(message.role),
-                    "content": message.openai_content(),
-                });
-                if let Some(tool_call_id) = &message.tool_call_id {
-                    msg["tool_call_id"] = json!(tool_call_id);
-                }
-                if !message.tool_calls.is_empty() {
-                    msg["tool_calls"] = json!(message
-                        .tool_calls
-                        .iter()
-                        .map(|call| {
-                            json!({
-                                "id": call.id,
-                                "type": "function",
-                                "function": {
-                                    "name": call.name,
-                                    "arguments": call.arguments_json.to_string(),
-                                }
-                            })
-                        })
-                        .collect::<Vec<_>>());
-                }
-                msg
-            })
-            .collect()
-    }
-
+    /// The OpenAI request; GitHub Models also wants to be told to choose tools.
     fn build_request_payload(model: &str, request: &ChatRequest, stream: bool) -> Value {
-        let messages = Self::build_messages_payload(&request.messages);
-
-        let mut payload = json!({
-            "model": model,
-            "messages": messages,
-        });
-
+        let mut payload = request_payload(model, request);
         if stream {
             payload["stream"] = json!(true);
         }
-
-        if let Some(temperature) = request.temperature {
-            payload["temperature"] = json!(temperature);
-        }
-        if let Some(top_p) = request.top_p {
-            payload["top_p"] = json!(top_p);
-        }
-        if let Some(max_tokens) = request.max_tokens {
-            payload["max_tokens"] = json!(max_tokens);
-        }
-
-        if request.enable_tool_calls && !request.tools.is_empty() {
-            let tools: Vec<Value> = request
-                .tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "parameters": tool.parameters_json_schema,
-                        }
-                    })
-                })
-                .collect();
-            payload["tools"] = Value::Array(tools);
+        if payload.get("tools").is_some() {
             payload["tool_choice"] = json!("auto");
         }
-
         payload
-    }
-
-    fn parse_tool_calls(raw: &Value) -> Vec<ToolCall> {
-        raw.get("choices")
-            .and_then(|choices| choices.as_array())
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("tool_calls"))
-            .and_then(|tool_calls| tool_calls.as_array())
-            .map(|calls| {
-                calls
-                    .iter()
-                    .filter_map(|call| {
-                        let id = call.get("id")?.as_str()?.to_string();
-                        let function = call.get("function")?;
-                        let name = function.get("name")?.as_str()?.to_string();
-                        let arguments_json =
-                            Self::parse_tool_arguments_value(function.get("arguments"));
-
-                        Some(ToolCall {
-                            id,
-                            name,
-                            arguments_json,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     fn parse_assistant_message(raw: &Value) -> Option<String> {
@@ -213,95 +82,6 @@ impl GithubCopilotProvider {
         }
     }
 
-    fn parse_tool_arguments_value(value: Option<&Value>) -> Value {
-        match value {
-            Some(Value::String(raw)) => {
-                serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.clone()))
-            }
-            Some(value) => value.clone(),
-            None => json!({}),
-        }
-    }
-
-    fn parse_stream_tool_calls(raw_events: &[Value]) -> Vec<ToolCall> {
-        #[derive(Default)]
-        struct PartialToolCall {
-            id: Option<String>,
-            name: Option<String>,
-            arguments: String,
-        }
-
-        let mut partials: Vec<PartialToolCall> = Vec::new();
-        for event in raw_events {
-            if let Some(choice) = event
-                .get("choices")
-                .and_then(|choices| choices.as_array())
-                .and_then(|choices| choices.first())
-            {
-                if let Some(delta) = choice.get("delta") {
-                    if let Some(tool_calls_array) =
-                        delta.get("tool_calls").and_then(|v| v.as_array())
-                    {
-                        for tool_call in tool_calls_array {
-                            let index = tool_call
-                                .get("index")
-                                .and_then(|value| value.as_u64())
-                                .map_or(partials.len(), |index| {
-                                    usize::try_from(index).unwrap_or(usize::MAX)
-                                });
-                            if index >= MAX_STREAM_TOOL_CALLS {
-                                tracing::warn!(
-                                    index,
-                                    "ignoring a tool call delta whose index is out of range"
-                                );
-                                continue;
-                            }
-
-                            while partials.len() <= index {
-                                partials.push(PartialToolCall::default());
-                            }
-
-                            let partial = &mut partials[index];
-                            if let Some(id) = tool_call.get("id").and_then(|v| v.as_str()) {
-                                partial.id = Some(id.to_string());
-                            }
-
-                            if let Some(function) = tool_call.get("function") {
-                                if let Some(name) = function.get("name").and_then(|v| v.as_str()) {
-                                    partial.name = Some(name.to_string());
-                                }
-                                if let Some(args) =
-                                    function.get("arguments").and_then(|v| v.as_str())
-                                {
-                                    partial.arguments.push_str(args);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        partials
-            .into_iter()
-            .filter_map(|partial| {
-                let id = partial.id?;
-                let name = partial.name?;
-                let arguments_json = if partial.arguments.trim().is_empty() {
-                    json!({})
-                } else {
-                    serde_json::from_str::<Value>(&partial.arguments)
-                        .unwrap_or_else(|_| Value::String(partial.arguments.clone()))
-                };
-                Some(ToolCall {
-                    id,
-                    name,
-                    arguments_json,
-                })
-            })
-            .collect()
-    }
-
     fn extract_error_message(body: &str) -> Option<String> {
         let parsed: Value = serde_json::from_str(body).ok()?;
         parsed
@@ -323,7 +103,9 @@ impl GithubCopilotProvider {
         let body = response.text().unwrap_or_default();
 
         if status.as_u16() == 429 {
+            // A body that is not the usual JSON still says what happened.
             let server_message = Self::extract_error_message(&body)
+                .or_else(|| Some(body.trim().to_string()).filter(|body| !body.is_empty()))
                 .unwrap_or_else(|| "Too many requests to GitHub Models.".to_string());
             let retry_hint = retry_after
                 .as_deref()
@@ -342,161 +124,6 @@ impl GithubCopilotProvider {
         };
 
         anyhow!("GitHub Models {api_name} returned {status}: {body_for_message}")
-    }
-
-    fn read_stream_response(
-        response: impl Read,
-        on_chunk: &mut dyn FnMut(String),
-    ) -> anyhow::Result<ChatResponse> {
-        let mut raw_events: Vec<Value> = Vec::new();
-        let mut streamed_text_chunks: Vec<String> = Vec::new();
-        let mut assistant_message = String::new();
-        let mut finish_reason: Option<String> = None;
-        let mut saw_first_chunk = false;
-        let mut event_count = 0usize;
-        let mut end_reason = "eof";
-
-        let mut thinking_open = false;
-
-        let reader = BufReader::new(response);
-        // Some servers end with `[DONE]` and give no reason.
-        let mut done = false;
-        for line in reader.lines() {
-            let line = line.context("failed reading streaming response line")?;
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-
-            let Some(data) = line.strip_prefix("data:") else {
-                continue;
-            };
-            let data = data.trim();
-            if data == "[DONE]" {
-                done = true;
-                end_reason = "done-token";
-                break;
-            }
-
-            let event: Value =
-                serde_json::from_str(data).context("invalid JSON event in stream")?;
-            event_count += 1;
-            if let Some(message) = stream_error(&event) {
-                return Err(anyhow!("GitHub Models streaming API error: {message}"));
-            }
-
-            if let Some(choice) = event
-                .get("choices")
-                .and_then(|choices| choices.as_array())
-                .and_then(|choices| choices.first())
-            {
-                if finish_reason.is_none() {
-                    finish_reason = choice
-                        .get("finish_reason")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string());
-                }
-
-                if let Some(delta) = choice.get("delta") {
-                    if let Some(thinking) = delta
-                        .get("reasoning_content")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        if !thinking_open {
-                            on_chunk(format!("<think>{}", thinking));
-                            thinking_open = true;
-                        } else {
-                            on_chunk(thinking.to_string());
-                        }
-                    }
-
-                    let content_chunks: Vec<String> = if let Some(text) =
-                        delta.get("content").and_then(|v| v.as_str())
-                    {
-                        if text.is_empty() {
-                            vec![]
-                        } else {
-                            vec![text.to_string()]
-                        }
-                    } else if let Some(parts) = delta.get("content").and_then(|v| v.as_array()) {
-                        parts
-                            .iter()
-                            .filter_map(|part| {
-                                part.get("text")
-                                    .and_then(|v| v.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .map(|s| s.to_string())
-                            })
-                            .collect()
-                    } else {
-                        vec![]
-                    };
-
-                    for chunk in content_chunks {
-                        if thinking_open {
-                            on_chunk("</think>".to_string());
-                            thinking_open = false;
-                        }
-
-                        if !saw_first_chunk {
-                            saw_first_chunk = true;
-                            tracing::debug!(
-                                "[agent_provider_github_copilot] first content chunk len={}",
-                                chunk.len()
-                            );
-                        }
-                        assistant_message.push_str(&chunk);
-                        streamed_text_chunks.push(chunk.clone());
-                        on_chunk(chunk);
-                    }
-                }
-            }
-
-            raw_events.push(event);
-
-            if finish_reason.is_some() {
-                end_reason = "finish-reason";
-                break;
-            }
-        }
-
-        // Without either the connection ended part way, and what arrived must not
-        // pass for the whole answer.
-        if !done && finish_reason.is_none() {
-            return Err(anyhow!(
-                "the GitHub Models stream ended before the answer was complete"
-            ));
-        }
-
-        if thinking_open {
-            on_chunk("</think>".to_string());
-        }
-
-        tracing::debug!(
-            "[agent_provider_github_copilot] streaming completed events={} chunks={} \
-             assistant_len={} finish_reason={} end_reason={}",
-            event_count,
-            streamed_text_chunks.len(),
-            assistant_message.len(),
-            finish_reason.as_deref().unwrap_or("none"),
-            end_reason
-        );
-
-        let tool_calls = Self::parse_stream_tool_calls(&raw_events);
-
-        Ok(ChatResponse {
-            assistant_message: if assistant_message.is_empty() {
-                None
-            } else {
-                Some(assistant_message)
-            },
-            streamed_text_chunks,
-            tool_calls,
-            finish_reason,
-            raw_response: Value::Array(raw_events),
-        })
     }
 }
 
@@ -614,35 +241,8 @@ impl ChatProvider for GithubCopilotProvider {
             .json()
             .context("invalid JSON from GitHub Models API")?;
 
-        let assistant_message = Self::parse_assistant_message(&raw_response);
-        let tool_calls = Self::parse_tool_calls(&raw_response);
-
-        let streamed_text_chunks = assistant_message
-            .as_ref()
-            .map(|text| {
-                text.chars()
-                    .collect::<Vec<_>>()
-                    .chunks(20)
-                    .map(|chunk| chunk.iter().collect::<String>())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        let finish_reason = raw_response
-            .get("choices")
-            .and_then(|choices| choices.as_array())
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("finish_reason"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        Ok(ChatResponse {
-            assistant_message,
-            streamed_text_chunks,
-            tool_calls,
-            finish_reason,
-            raw_response,
-        })
+        let message = Self::parse_assistant_message(&raw_response);
+        Ok(reply(raw_response, message))
     }
 
     fn chat_streaming(
@@ -678,7 +278,7 @@ impl ChatProvider for GithubCopilotProvider {
             return Err(Self::format_http_error(response, "streaming API"));
         }
 
-        Self::read_stream_response(response, on_chunk)
+        read_stream(response, STREAM, on_chunk)
     }
 }
 

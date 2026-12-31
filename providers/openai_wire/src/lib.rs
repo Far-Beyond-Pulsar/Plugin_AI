@@ -1,18 +1,62 @@
-//! The OpenAI wire format: request payload, reply parsing and the server-sent stream reader.
+//! The OpenAI message format, as every provider that speaks it needs it: the
+//! request, the reply, the server-sent event stream, the role names and the
+//! blocking HTTP client. A provider keeps its address, its login, its model list
+//! and whatever it adds to or leaves out of the request.
 
-use agent_chat_core::{ChatRequest, ChatResponse, ToolCall};
-use anyhow::anyhow;
+use agent_chat_core::{ChatRequest, ChatResponse, ChatRole, ToolCall};
+use anyhow::{anyhow, Context};
+use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
-
-use crate::roles::map_role;
-use crate::transport::stream_error;
+use std::time::Duration;
 
 /// Streams number their partial tool calls from 0; an index past this is a
 /// malformed stream, not a call list, and must not size a `Vec`.
 const MAX_STREAM_TOOL_CALLS: usize = 256;
 
-pub(crate) fn build_openai_payload(request: &ChatRequest, stream: bool) -> anyhow::Result<Value> {
+/// The blocking client. `Client::new()` gives every wait 30 s, which the
+/// first byte of a long generation exceeds. The blocking client applies
+/// `timeout` to each wait for the server (the response, then each body
+/// read), not to the whole request, so this keeps a slow stream open as long
+/// as the server keeps sending, and still fails a stalled one.
+pub fn http_client() -> anyhow::Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .build()
+        .context("building HTTP client")
+}
+
+/// The name a chat role has on the wire.
+pub fn map_role(role: ChatRole) -> &'static str {
+    match role {
+        ChatRole::System => "system",
+        ChatRole::User => "user",
+        ChatRole::Assistant => "assistant",
+        ChatRole::Tool => "tool",
+        ChatRole::AgentEvent => "system",
+    }
+}
+
+/// The message of a top-level `error` a server sends as a stream event
+/// instead of an HTTP error status.
+pub fn stream_error(event: &Value) -> Option<String> {
+    let error = event.get("error")?;
+    Some(match error {
+        Value::Null => return None,
+        Value::String(message) => message.clone(),
+        Value::Object(fields) => fields
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map_or_else(|| error.to_string(), str::to_string),
+        _ => error.to_string(),
+    })
+}
+
+/// The body of a chat completion request for `model`: the messages, the
+/// sampling settings, and the tools when the request enables them. A streamed
+/// request also needs `"stream": true`.
+pub fn request_payload(model: &str, request: &ChatRequest) -> Value {
     let messages: Vec<Value> = request
         .messages
         .iter()
@@ -41,7 +85,7 @@ pub(crate) fn build_openai_payload(request: &ChatRequest, stream: bool) -> anyho
         vec![]
     };
 
-    let mut payload = json!({ "model": request.model, "messages": messages, "stream": stream });
+    let mut payload = json!({ "model": model, "messages": messages });
     if let Some(t) = request.temperature {
         payload["temperature"] = json!(t);
     }
@@ -54,10 +98,11 @@ pub(crate) fn build_openai_payload(request: &ChatRequest, stream: bool) -> anyho
     if !tools.is_empty() {
         payload["tools"] = Value::Array(tools);
     }
-    Ok(payload)
+    payload
 }
 
-fn parse_assistant_message(raw: &Value) -> Option<String> {
+/// The text of the first choice of a whole (not streamed) reply.
+pub fn assistant_message(raw: &Value) -> Option<String> {
     raw.get("choices")?
         .as_array()?
         .first()?
@@ -67,7 +112,8 @@ fn parse_assistant_message(raw: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn parse_tool_calls(raw: &Value) -> Vec<ToolCall> {
+/// The tool calls of the first choice of a whole reply.
+pub fn parse_tool_calls(raw: &Value) -> Vec<ToolCall> {
     raw.get("choices")
         .and_then(|c| c.as_array())
         .and_then(|c| c.first())
@@ -99,10 +145,17 @@ fn parse_tool_calls(raw: &Value) -> Vec<ToolCall> {
         .unwrap_or_default()
 }
 
-pub(crate) fn parse_non_stream_response(raw: Value) -> anyhow::Result<ChatResponse> {
-    let msg = parse_assistant_message(&raw);
-    let tcs = parse_tool_calls(&raw);
-    let chunks = msg
+/// A whole (not streamed) reply.
+pub fn parse_reply(raw: Value) -> ChatResponse {
+    let message = assistant_message(&raw);
+    reply(raw, message)
+}
+
+/// A whole reply whose text the caller has already read, for a provider that
+/// puts more than `content` into it.
+pub fn reply(raw: Value, message: Option<String>) -> ChatResponse {
+    let tool_calls = parse_tool_calls(&raw);
+    let chunks = message
         .as_ref()
         .map(|t| {
             t.chars()
@@ -112,20 +165,20 @@ pub(crate) fn parse_non_stream_response(raw: Value) -> anyhow::Result<ChatRespon
                 .collect()
         })
         .unwrap_or_default();
-    let fr = raw
+    let finish_reason = raw
         .get("choices")
         .and_then(|c| c.as_array())
         .and_then(|c| c.first())
         .and_then(|c| c.get("finish_reason"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    Ok(ChatResponse {
-        assistant_message: msg,
+    ChatResponse {
+        assistant_message: message,
         streamed_text_chunks: chunks,
-        tool_calls: tcs,
-        finish_reason: fr,
+        tool_calls,
+        finish_reason,
         raw_response: raw,
-    })
+    }
 }
 
 fn parse_stream_tool_calls(events: &[Value]) -> Vec<ToolCall> {
@@ -195,22 +248,33 @@ fn parse_stream_tool_calls(events: &[Value]) -> Vec<ToolCall> {
         .collect()
 }
 
-pub(crate) fn read_stream_response(
+/// How a provider's event stream is read.
+#[derive(Debug, Clone, Copy)]
+pub struct Stream {
+    /// What the errors call the API, such as `chat API`.
+    pub api: &'static str,
+    /// Whether `reasoning_content` is streamed too, between `<think>` tags.
+    /// It is shown as it arrives and is not part of the answer's text.
+    pub reasoning: bool,
+}
+
+/// Puts the server-sent events of a streamed answer together, handing each
+/// piece of text to `on_chunk` as it arrives.
+pub fn read_stream(
     response: impl Read,
+    stream: Stream,
     on_chunk: &mut dyn FnMut(String),
 ) -> anyhow::Result<ChatResponse> {
+    let api = stream.api;
     let mut events = Vec::new();
     let mut chunks = Vec::new();
     let mut full = String::new();
-    let mut fr = None;
+    let mut fr: Option<String> = None;
     let mut done = false;
+    let mut thinking = false;
     for line in BufReader::new(response).lines() {
-        let line = line?;
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Some(data) = line.strip_prefix("data:") else {
+        let line = line.with_context(|| format!("failed reading the {api} stream"))?;
+        let Some(data) = line.trim().strip_prefix("data:") else {
             continue;
         };
         let data = data.trim();
@@ -218,9 +282,10 @@ pub(crate) fn read_stream_response(
             done = true;
             break;
         }
-        let ev: Value = serde_json::from_str(data)?;
+        let ev: Value = serde_json::from_str(data)
+            .with_context(|| format!("invalid JSON event in the {api} stream"))?;
         if let Some(message) = stream_error(&ev) {
-            return Err(anyhow!("chat API stream error: {message}"));
+            return Err(anyhow!("{api} stream error: {message}"));
         }
         if let Some(choice) = ev
             .get("choices")
@@ -231,27 +296,38 @@ pub(crate) fn read_stream_response(
                 fr = choice
                     .get("finish_reason")
                     .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
                     .map(|s| s.to_string());
             }
             if let Some(delta) = choice.get("delta") {
-                if let Some(c) = delta.get("content").and_then(|v| v.as_str()) {
-                    if !c.is_empty() {
-                        let ch = c.to_string();
-                        full.push_str(&ch);
-                        chunks.push(ch.clone());
-                        on_chunk(ch);
+                let reasoning = delta
+                    .get("reasoning_content")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| stream.reasoning && !s.is_empty());
+                if let Some(thought) = reasoning {
+                    if thinking {
+                        on_chunk(thought.to_string());
+                    } else {
+                        on_chunk(format!("<think>{thought}"));
+                        thinking = true;
                     }
-                } else if let Some(parts) = delta.get("content").and_then(|v| v.as_array()) {
-                    for part in parts {
-                        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-                            if !t.is_empty() {
-                                let ch = t.to_string();
-                                full.push_str(&ch);
-                                chunks.push(ch.clone());
-                                on_chunk(ch);
-                            }
-                        }
+                }
+                let texts: Vec<&str> = match delta.get("content") {
+                    Some(Value::String(text)) => vec![text.as_str()],
+                    Some(Value::Array(parts)) => parts
+                        .iter()
+                        .filter_map(|part| part.get("text").and_then(|v| v.as_str()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for text in texts.into_iter().filter(|text| !text.is_empty()) {
+                    if thinking {
+                        on_chunk("</think>".to_string());
+                        thinking = false;
                     }
+                    full.push_str(text);
+                    chunks.push(text.to_string());
+                    on_chunk(text.to_string());
                 }
             }
         }
@@ -265,8 +341,11 @@ pub(crate) fn read_stream_response(
     // and what arrived must not pass for the whole answer.
     if fr.is_none() && !done {
         return Err(anyhow!(
-            "chat API stream ended before the answer was complete"
+            "the {api} stream ended before the answer was complete"
         ));
+    }
+    if thinking {
+        on_chunk("</think>".to_string());
     }
     let tcs = parse_stream_tool_calls(&events);
     Ok(ChatResponse {
@@ -277,3 +356,6 @@ pub(crate) fn read_stream_response(
         raw_response: Value::Array(events),
     })
 }
+
+#[cfg(test)]
+mod tests;

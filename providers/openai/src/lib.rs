@@ -5,10 +5,7 @@ mod entries;
 #[cfg(test)]
 mod http_tests;
 mod ollama_wire;
-mod openai_wire;
 mod provider_crate;
-mod roles;
-mod transport;
 mod urls;
 
 #[cfg(test)]
