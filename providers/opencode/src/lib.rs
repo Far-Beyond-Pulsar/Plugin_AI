@@ -8,7 +8,7 @@ use agent_chat_core::{
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 /// Streams number their partial tool calls from 0; an index past this is a
@@ -46,6 +46,9 @@ fn stream_error(event: &Value) -> Option<String> {
 fn models_url(base: &str) -> String {
     format!("{}/models", base.trim_end_matches('/'))
 }
+
+#[cfg(test)]
+mod tests;
 
 struct Entry {
     id: &'static str,
@@ -451,13 +454,15 @@ fn parse_stream_tool_calls(events: &[Value]) -> Vec<ToolCall> {
 }
 
 fn read_stream_response(
-    response: reqwest::blocking::Response,
+    response: impl Read,
     on_chunk: &mut dyn FnMut(String),
 ) -> anyhow::Result<ChatResponse> {
     let mut events = Vec::new();
     let mut chunks = Vec::new();
     let mut full = String::new();
     let mut fr = None;
+    // Some servers end with `[DONE]` and give no reason.
+    let mut done = false;
     for line in BufReader::new(response).lines() {
         let line = line?;
         let line = line.trim();
@@ -469,6 +474,7 @@ fn read_stream_response(
         };
         let data = data.trim();
         if data == "[DONE]" {
+            done = true;
             break;
         }
         let ev: Value = serde_json::from_str(data)?;
@@ -513,6 +519,14 @@ fn read_stream_response(
             break;
         }
     }
+    // Without either the connection ended part way, and what arrived must not
+    // pass for the whole answer.
+    if !done && fr.is_none() {
+        return Err(anyhow!(
+            "the chat API stream ended before the answer was complete"
+        ));
+    }
+
     let tcs = parse_stream_tool_calls(&events);
     Ok(ChatResponse {
         assistant_message: if full.is_empty() { None } else { Some(full) },
