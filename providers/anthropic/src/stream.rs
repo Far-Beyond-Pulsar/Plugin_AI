@@ -3,7 +3,7 @@
 use agent_chat_core::{ChatResponse, ToolCall};
 use anyhow::{anyhow, Context};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 
 use super::MAX_STREAM_BLOCKS;
 
@@ -26,7 +26,7 @@ struct StreamState {
 }
 
 pub(super) fn read_stream_response(
-    response: reqwest::blocking::Response,
+    response: impl Read,
     on_chunk: &mut dyn FnMut(String),
 ) -> anyhow::Result<ChatResponse> {
     let mut state = StreamState::default();
@@ -52,6 +52,13 @@ pub(super) fn read_stream_response(
     }
 
     state.close_thinking(on_chunk);
+    // A finished message says why it stopped. Without that the connection
+    // ended part way, and what arrived must not pass for the whole answer.
+    if state.finish_reason.is_none() {
+        return Err(anyhow!(
+            "the Anthropic stream ended before the answer was complete"
+        ));
+    }
     Ok(state.into_response())
 }
 
