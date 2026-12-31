@@ -1,12 +1,24 @@
 //! `OpenAiChatProvider`: sends a chat request and reads the reply in either wire format.
 
 use agent_chat_core::{ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
+use agent_openai_wire::{parse_reply, read_stream, request_payload, Stream};
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::ollama_wire::{build_ollama_payload, parse_ollama_response, read_ollama_stream};
-use crate::openai_wire::{build_openai_payload, parse_non_stream_response, read_stream_response};
+
+/// How the event stream of an OpenAI-compatible server is read.
+pub(crate) const STREAM: Stream = Stream {
+    api: "chat API",
+    reasoning: false,
+};
+
+fn payload(request: &ChatRequest, stream: bool) -> Value {
+    let mut payload = request_payload(&request.model, request);
+    payload["stream"] = json!(stream);
+    payload
+}
 
 pub(crate) struct OpenAiChatProvider {
     pub(crate) client: Client,
@@ -101,14 +113,14 @@ impl ChatProvider for OpenAiChatProvider {
         let payload = if self.is_ollama {
             build_ollama_payload(&request, false)
         } else {
-            build_openai_payload(&request, false)?
+            payload(&request, false)
         };
 
         let body = self.send(&payload)?;
         if self.is_ollama {
             parse_ollama_response(body)
         } else {
-            parse_non_stream_response(body)
+            Ok(parse_reply(body))
         }
     }
 
@@ -120,7 +132,7 @@ impl ChatProvider for OpenAiChatProvider {
         let payload = if self.is_ollama {
             build_ollama_payload(&request, true)
         } else {
-            build_openai_payload(&request, true)?
+            payload(&request, true)
         };
 
         let mut req = self
@@ -151,7 +163,7 @@ impl ChatProvider for OpenAiChatProvider {
         if self.is_ollama {
             read_ollama_stream(response, on_chunk)
         } else {
-            read_stream_response(response, on_chunk)
+            read_stream(response, STREAM, on_chunk)
         }
     }
 }

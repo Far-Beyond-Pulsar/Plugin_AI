@@ -5,8 +5,8 @@ use serde_json::json;
 
 use crate::entries::{resolve_endpoint, Entry, ENTRIES};
 use crate::provider_crate::OpenAiProviderCrate;
-use crate::transport::stream_error;
 use crate::urls::{build_chat_url, build_models_url};
+use agent_openai_wire::stream_error;
 
 use std::collections::HashMap;
 

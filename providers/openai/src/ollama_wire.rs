@@ -5,7 +5,7 @@ use anyhow::anyhow;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
 
-use crate::roles::map_role;
+use agent_openai_wire::map_role;
 
 pub(crate) fn build_ollama_payload(request: &ChatRequest, stream: bool) -> Value {
     let messages: Vec<Value> = request.messages.iter().map(|msg| {

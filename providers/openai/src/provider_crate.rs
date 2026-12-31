@@ -5,8 +5,8 @@ use anyhow::anyhow;
 
 use crate::chat_provider::OpenAiChatProvider;
 use crate::entries::{entry_config_fields, resolve_endpoint, ENTRIES};
-use crate::transport::http_client;
 use crate::urls::{build_chat_url, build_models_url};
+use agent_openai_wire::http_client;
 
 pub struct OpenAiProviderCrate;
 

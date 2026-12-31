@@ -1,0 +1,16 @@
+[package]
+name = "agent_openai_wire"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The OpenAI message format the chat providers share: requests, replies, the event stream and the HTTP client."
+
+[dependencies]
+anyhow.workspace = true
+agent_chat_core.workspace = true
+reqwest = { workspace = true, features = ["blocking", "charset", "http2", "json", "rustls-no-provider", "system-proxy"] }
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

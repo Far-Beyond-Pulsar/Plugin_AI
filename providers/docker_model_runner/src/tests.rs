@@ -6,6 +6,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::DockerModelRunnerProvider;
+use super::STREAM;
+use agent_openai_wire::read_stream;
 
 /// A server of its own runtime, so that the blocking client is called
 /// outside it.
@@ -106,9 +108,7 @@ impl Read for ByteByByte<'_> {
 #[test]
 fn a_streamed_answer_is_put_together_from_any_cuts() {
     let body = events(&answer());
-    let response =
-        DockerModelRunnerProvider::read_stream_response(ByteByByte(body.as_bytes()), &mut |_| {})
-            .unwrap();
+    let response = read_stream(ByteByByte(body.as_bytes()), STREAM, &mut |_| {}).unwrap();
     assert_eq!(
         response.assistant_message.as_deref(),
         Some("Über dort → 箱")
@@ -121,7 +121,7 @@ fn a_streamed_answer_is_put_together_from_any_cuts() {
 
     // Some servers end with `[DONE]` and give no reason.
     let body = events(&answer()[..1]) + "data: [DONE]\n\n";
-    assert!(DockerModelRunnerProvider::read_stream_response(body.as_bytes(), &mut |_| {}).is_ok());
+    assert!(read_stream(body.as_bytes(), STREAM, &mut |_| {}).is_ok());
 }
 
 #[test]

@@ -1,43 +1,18 @@
 //! Chat provider for Google Gemini through its OpenAI-compatible endpoint (streaming).
 
-use agent_chat_core::{
-    ChatMessage, ChatProvider, ChatRequest, ChatResponse, ChatRole, ModelDescriptor,
-};
+use agent_chat_core::{ChatMessage, ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
+use agent_openai_wire::{http_client, map_role, parse_reply, read_stream, Stream};
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
-use std::time::Duration;
 
 const GEMINI_CHAT_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai/";
 
-/// The blocking client. `Client::new()` gives every wait 30 s, which the
-/// first byte of a long generation exceeds. The blocking client applies
-/// `timeout` to each wait for the server (the response, then each body
-/// read), not to the whole request, so this keeps a slow stream open as long
-/// as the server keeps sending, and still fails a stalled one.
-fn http_client() -> anyhow::Result<Client> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .context("building HTTP client")
-}
-
-/// The message of a top-level `error` a server sends as a stream event
-/// instead of an HTTP error status.
-fn stream_error(event: &Value) -> Option<String> {
-    let error = event.get("error")?;
-    Some(match error {
-        Value::Null => return None,
-        Value::String(message) => message.clone(),
-        Value::Object(fields) => fields
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map_or_else(|| error.to_string(), str::to_string),
-        _ => error.to_string(),
-    })
-}
+/// How the event stream of the Gemini endpoint is read.
+const STREAM: Stream = Stream {
+    api: "Gemini",
+    reasoning: false,
+};
 
 #[cfg(test)]
 mod tests;
@@ -57,112 +32,6 @@ impl GeminiProvider {
             api_key,
         })
     }
-
-    fn map_role(role: ChatRole) -> &'static str {
-        match role {
-            ChatRole::System => "system",
-            ChatRole::User => "user",
-            ChatRole::Assistant => "assistant",
-            ChatRole::Tool => "tool",
-            ChatRole::AgentEvent => "system",
-        }
-    }
-
-    fn parse_assistant_message(raw: &Value) -> Option<String> {
-        raw.get("choices")
-            .and_then(|choices| choices.as_array())
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("content"))
-            .and_then(|content| content.as_str())
-            .map(|s| s.to_string())
-    }
-}
-
-/// Puts the server-sent events of a streamed answer together.
-fn read_stream_response(
-    response: impl Read,
-    on_chunk: &mut dyn FnMut(String),
-) -> anyhow::Result<ChatResponse> {
-    let mut raw_events = Vec::new();
-    let mut streamed_text_chunks = Vec::new();
-    let mut assistant_message = String::new();
-    let mut finish_reason = None;
-
-    let reader = BufReader::new(response);
-    // Some servers end with `[DONE]` and give no reason.
-    let mut done = false;
-    for line in reader.lines() {
-        let line = line.context("failed reading Gemini streaming response line")?;
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        let data = data.trim();
-        if data == "[DONE]" {
-            done = true;
-            break;
-        }
-
-        let event: Value =
-            serde_json::from_str(data).context("invalid JSON event in Gemini stream")?;
-        if let Some(message) = stream_error(&event) {
-            return Err(anyhow!("Gemini streaming API error: {message}"));
-        }
-
-        if let Some(choice) = event
-            .get("choices")
-            .and_then(|choices| choices.as_array())
-            .and_then(|choices| choices.first())
-        {
-            if finish_reason.is_none() {
-                finish_reason = choice
-                    .get("finish_reason")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-            }
-
-            if let Some(delta) = choice.get("delta") {
-                if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
-                    if !content.is_empty() {
-                        let chunk = content.to_string();
-                        assistant_message.push_str(&chunk);
-                        streamed_text_chunks.push(chunk.clone());
-                        on_chunk(chunk);
-                    }
-                }
-            }
-        }
-
-        raw_events.push(event);
-        if finish_reason.is_some() {
-            break;
-        }
-    }
-
-    // Without either the connection ended part way, and what arrived must not
-    // pass for the whole answer.
-    if !done && finish_reason.is_none() {
-        return Err(anyhow!(
-            "the Gemini stream ended before the answer was complete"
-        ));
-    }
-
-    Ok(ChatResponse {
-        assistant_message: if assistant_message.is_empty() {
-            None
-        } else {
-            Some(assistant_message)
-        },
-        streamed_text_chunks,
-        tool_calls: Vec::new(),
-        finish_reason,
-        raw_response: Value::Array(raw_events),
-    })
 }
 
 impl ChatProvider for GeminiProvider {
@@ -247,7 +116,7 @@ impl ChatProvider for GeminiProvider {
             .iter()
             .map(|message: &ChatMessage| {
                 json!({
-                    "role": Self::map_role(message.role),
+                    "role": map_role(message.role),
                     "content": message.openai_content(),
                 })
             })
@@ -287,32 +156,8 @@ impl ChatProvider for GeminiProvider {
         }
 
         let raw_response: Value = response.json().context("invalid JSON from Gemini API")?;
-        let assistant_message = Self::parse_assistant_message(&raw_response);
-        let streamed_text_chunks = assistant_message
-            .as_ref()
-            .map(|text| {
-                text.chars()
-                    .collect::<Vec<_>>()
-                    .chunks(20)
-                    .map(|chunk| chunk.iter().collect::<String>())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let finish_reason = raw_response
-            .get("choices")
-            .and_then(|choices| choices.as_array())
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("finish_reason"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        Ok(ChatResponse {
-            assistant_message,
-            streamed_text_chunks,
-            tool_calls: Vec::new(),
-            finish_reason,
-            raw_response,
-        })
+        // No tools are sent, so the reply has no tool calls to read.
+        Ok(parse_reply(raw_response))
     }
 
     fn chat_streaming(
@@ -325,7 +170,7 @@ impl ChatProvider for GeminiProvider {
             .iter()
             .map(|message: &ChatMessage| {
                 json!({
-                    "role": Self::map_role(message.role),
+                    "role": map_role(message.role),
                     "content": message.openai_content(),
                 })
             })
@@ -368,7 +213,7 @@ impl ChatProvider for GeminiProvider {
             ));
         }
 
-        read_stream_response(response, on_chunk)
+        read_stream(response, STREAM, on_chunk)
     }
 }
 
