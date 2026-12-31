@@ -6,14 +6,12 @@ providers the editor's agent chat connects to. The chat itself is built into the
 | Folder | Provider |
 |---|---|
 | `providers/anthropic` | Anthropic |
-| `providers/aws_bedrock` | AWS Bedrock |
 | `providers/demo_random` | Demo (random replies, for testing) |
 | `providers/docker_model_runner` | Docker Model Runner |
 | `providers/gemini` | Google Gemini |
 | `providers/github_copilot` | GitHub Copilot |
 | `providers/openai` | OpenAI |
 | `providers/opencode` | OpenCode |
-| `providers/vertex_ai` | Google Vertex AI |
 
 ## Adding a provider
 

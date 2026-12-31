@@ -34,13 +34,6 @@ pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
     );
     offer(
         p,
-        "agent.aws_bedrock",
-        50,
-        agent_provider_aws_bedrock::provider,
-    );
-    offer(p, "agent.vertex_ai", 60, agent_provider_vertex_ai::provider);
-    offer(
-        p,
         "agent.demo_random",
         70,
         agent_provider_demo_random::provider,
