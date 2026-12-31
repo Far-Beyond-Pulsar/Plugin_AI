@@ -4,7 +4,7 @@ use agent_chat_core::{
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 const GITHUB_MODELS_CHAT_URL: &str = "https://models.github.ai/inference/chat/completions";
@@ -44,8 +44,13 @@ fn stream_error(event: &Value) -> Option<String> {
 
 const GITHUB_MODEL_ENV: &str = "PULSAR_GITHUB_MODEL";
 
+#[cfg(test)]
+mod tests;
+
 pub struct GithubCopilotProvider {
     client: Client,
+    /// The chat endpoint: the tests put a server of their own here.
+    chat_url: String,
     api_key: String,
 }
 
@@ -53,6 +58,7 @@ impl GithubCopilotProvider {
     pub fn new(api_key: String) -> anyhow::Result<Self> {
         Ok(Self {
             client: http_client()?,
+            chat_url: GITHUB_MODELS_CHAT_URL.to_string(),
             api_key,
         })
     }
@@ -339,7 +345,7 @@ impl GithubCopilotProvider {
     }
 
     fn read_stream_response(
-        response: reqwest::blocking::Response,
+        response: impl Read,
         on_chunk: &mut dyn FnMut(String),
     ) -> anyhow::Result<ChatResponse> {
         let mut raw_events: Vec<Value> = Vec::new();
@@ -353,6 +359,8 @@ impl GithubCopilotProvider {
         let mut thinking_open = false;
 
         let reader = BufReader::new(response);
+        // Some servers end with `[DONE]` and give no reason.
+        let mut done = false;
         for line in reader.lines() {
             let line = line.context("failed reading streaming response line")?;
             let line = line.trim();
@@ -365,6 +373,7 @@ impl GithubCopilotProvider {
             };
             let data = data.trim();
             if data == "[DONE]" {
+                done = true;
                 end_reason = "done-token";
                 break;
             }
@@ -451,6 +460,14 @@ impl GithubCopilotProvider {
                 end_reason = "finish-reason";
                 break;
             }
+        }
+
+        // Without either the connection ended part way, and what arrived must not
+        // pass for the whole answer.
+        if !done && finish_reason.is_none() {
+            return Err(anyhow!(
+                "the GitHub Models stream ended before the answer was complete"
+            ));
         }
 
         if thinking_open {
@@ -580,7 +597,7 @@ impl ChatProvider for GithubCopilotProvider {
 
         let response = self
             .client
-            .post(GITHUB_MODELS_CHAT_URL)
+            .post(&self.chat_url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .header("Accept", "application/vnd.github+json")
@@ -644,7 +661,7 @@ impl ChatProvider for GithubCopilotProvider {
 
         let response = self
             .client
-            .post(GITHUB_MODELS_CHAT_URL)
+            .post(&self.chat_url)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")

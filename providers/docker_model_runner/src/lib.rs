@@ -7,7 +7,7 @@ use agent_chat_core::{
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 
 const DMR_CHAT_URL: &str = "http://localhost:12434/engines/v1/chat/completions";
@@ -45,8 +45,13 @@ fn stream_error(event: &Value) -> Option<String> {
     })
 }
 
+#[cfg(test)]
+mod tests;
+
 pub struct DockerModelRunnerProvider {
     client: Client,
+    /// The chat endpoint: the tests put a server of their own here.
+    chat_url: String,
     models: Vec<ModelDescriptor>,
 }
 
@@ -54,6 +59,7 @@ impl DockerModelRunnerProvider {
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self {
             client: http_client()?,
+            chat_url: DMR_CHAT_URL.to_string(),
             models: Self::default_models(),
         })
     }
@@ -326,7 +332,7 @@ impl DockerModelRunnerProvider {
     }
 
     fn read_stream_response(
-        response: reqwest::blocking::Response,
+        response: impl Read,
         on_chunk: &mut dyn FnMut(String),
     ) -> anyhow::Result<ChatResponse> {
         let mut raw_events = Vec::new();
@@ -335,6 +341,8 @@ impl DockerModelRunnerProvider {
         let mut finish_reason = None;
 
         let reader = BufReader::new(response);
+        // Some servers end with `[DONE]` and give no reason.
+        let mut done = false;
         for line in reader.lines() {
             let line = line.context("failed reading Docker Model Runner streaming line")?;
             let line = line.trim();
@@ -347,6 +355,7 @@ impl DockerModelRunnerProvider {
             };
             let data = data.trim();
             if data == "[DONE]" {
+                done = true;
                 break;
             }
 
@@ -401,6 +410,14 @@ impl DockerModelRunnerProvider {
             }
         }
 
+        // Without either the connection ended part way, and what arrived must not
+        // pass for the whole answer.
+        if !done && finish_reason.is_none() {
+            return Err(anyhow!(
+                "the Docker Model Runner stream ended before the answer was complete"
+            ));
+        }
+
         let tool_calls = Self::parse_stream_tool_calls(&raw_events);
 
         Ok(ChatResponse {
@@ -446,7 +463,7 @@ impl ChatProvider for DockerModelRunnerProvider {
 
         let response = self
             .client
-            .post(DMR_CHAT_URL)
+            .post(&self.chat_url)
             .header("Content-Type", "application/json")
             .json(&payload)
             .send()
@@ -479,7 +496,7 @@ impl ChatProvider for DockerModelRunnerProvider {
 
         let response = self
             .client
-            .post(DMR_CHAT_URL)
+            .post(&self.chat_url)
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .json(&payload)
