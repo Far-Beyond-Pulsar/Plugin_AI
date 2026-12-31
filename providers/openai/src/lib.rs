@@ -2,6 +2,8 @@
 
 mod chat_provider;
 mod entries;
+#[cfg(test)]
+mod http_tests;
 mod ollama_wire;
 mod openai_wire;
 mod provider_crate;
