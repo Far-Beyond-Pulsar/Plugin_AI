@@ -1,7 +1,7 @@
 //! `OpenAiChatProvider`: sends a chat request and reads the reply in either wire format.
 
 use agent_chat_core::{ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
-use agent_openai_wire::{parse_reply, read_stream, request_payload, Stream};
+use agent_openai_wire::{parse_reply, read_stream, refusal, request_payload, Stream};
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -153,11 +153,7 @@ impl ChatProvider for OpenAiChatProvider {
             .send()
             .with_context(|| format!("chat {}", self.chat_url))?;
         if !response.status().is_success() {
-            return Err(anyhow!(
-                "chat API {}: {}",
-                response.status(),
-                response.text().unwrap_or_default()
-            ));
+            return Err(refusal(response, "chat API"));
         }
 
         if self.is_ollama {
@@ -204,11 +200,7 @@ impl OpenAiChatProvider {
             .send()
             .with_context(|| format!("chat {}", self.chat_url))?;
         if !resp.status().is_success() {
-            return Err(anyhow!(
-                "chat API {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            return Err(refusal(resp, "chat API"));
         }
         Ok(resp.json()?)
     }

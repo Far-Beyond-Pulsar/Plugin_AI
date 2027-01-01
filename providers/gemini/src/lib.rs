@@ -1,8 +1,8 @@
 //! Chat provider for Google Gemini through its OpenAI-compatible endpoint (streaming).
 
 use agent_chat_core::{ChatMessage, ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
-use agent_openai_wire::{http_client, map_role, parse_reply, read_stream, Stream};
-use anyhow::{anyhow, Context};
+use agent_openai_wire::{http_client, map_role, parse_reply, read_stream, refusal, Stream};
+use anyhow::Context;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
@@ -150,9 +150,7 @@ impl ChatProvider for GeminiProvider {
             .context("failed to call Gemini chat API")?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(anyhow!("Gemini API returned {}: {}", status, body));
+            return Err(refusal(response, "Gemini API returned"));
         }
 
         let raw_response: Value = response.json().context("invalid JSON from Gemini API")?;
@@ -204,13 +202,7 @@ impl ChatProvider for GeminiProvider {
             .context("failed to call Gemini streaming chat API")?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(anyhow!(
-                "Gemini streaming API returned {}: {}",
-                status,
-                body
-            ));
+            return Err(refusal(response, "Gemini streaming API returned"));
         }
 
         read_stream(response, STREAM, on_chunk)
