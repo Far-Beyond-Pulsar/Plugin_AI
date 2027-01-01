@@ -159,7 +159,11 @@ fn an_answer_cut_off_part_way_is_an_error() {
 #[test]
 fn refusals_say_what_happened() {
     for (status, message) in [(401, "bad key"), (429, "slow down"), (500, "overloaded")] {
-        let server = Server::answering(ResponseTemplate::new(status).set_body_string(message));
+        let mut response = ResponseTemplate::new(status).set_body_string(message);
+        if status == 429 {
+            response = response.insert_header("retry-after", "7");
+        }
+        let server = Server::answering(response);
         let error = server
             .provider()
             .chat_streaming(request(), &mut |_| {})
@@ -167,5 +171,6 @@ fn refusals_say_what_happened() {
             .to_string();
         assert!(error.contains(&status.to_string()), "{error}");
         assert!(error.contains(message), "{error}");
+        assert_eq!(error.contains("(Retry-After: 7)"), status == 429, "{error}");
     }
 }

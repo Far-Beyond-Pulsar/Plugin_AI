@@ -5,7 +5,7 @@ use agent_chat_core::{
     ChatProvider, ChatRequest, ChatResponse, ConfigField, ModelDescriptor, ProviderConfig,
     ProviderCrate, ProviderEntry, ProviderKind,
 };
-use agent_openai_wire::{http_client, parse_reply, read_stream, request_payload, Stream};
+use agent_openai_wire::{http_client, parse_reply, read_stream, refusal, request_payload, Stream};
 use anyhow::{anyhow, Context};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -209,11 +209,7 @@ impl ChatProvider for OpenCodeChatProvider {
         }
         let response = req.send().with_context(|| format!("chat {}", url))?;
         if !response.status().is_success() {
-            return Err(anyhow!(
-                "chat API {}: {}",
-                response.status(),
-                response.text().unwrap_or_default()
-            ));
+            return Err(refusal(response, "chat API"));
         }
         read_stream(response, STREAM, on_chunk)
     }
@@ -231,11 +227,7 @@ impl OpenCodeChatProvider {
         }
         let resp = req.send().with_context(|| format!("chat {}", url))?;
         if !resp.status().is_success() {
-            return Err(anyhow!(
-                "chat API {}: {}",
-                resp.status(),
-                resp.text().unwrap_or_default()
-            ));
+            return Err(refusal(resp, "chat API"));
         }
         Ok(resp.json()?)
     }

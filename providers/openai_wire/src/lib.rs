@@ -5,7 +5,7 @@
 
 use agent_chat_core::{ChatRequest, ChatResponse, ChatRole, ToolCall};
 use anyhow::{anyhow, Context};
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
@@ -51,6 +51,20 @@ pub fn stream_error(event: &Value) -> Option<String> {
             .map_or_else(|| error.to_string(), str::to_string),
         _ => error.to_string(),
     })
+}
+
+/// The error for a reply with a failure status: `api`, the status and the
+/// server's body, and how long it asks us to wait when it says so.
+pub fn refusal(response: Response, api: &str) -> anyhow::Error {
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| format!(" (Retry-After: {value})"))
+        .unwrap_or_default();
+    let body = response.text().unwrap_or_default();
+    anyhow!("{api} {status}: {body}{retry_after}")
 }
 
 /// The body of a chat completion request for `model`: the messages, the

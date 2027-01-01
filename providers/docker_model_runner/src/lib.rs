@@ -2,8 +2,8 @@
 //! (streaming and tool calls). The model can be set with `PULSAR_DOCKER_MODEL`.
 
 use agent_chat_core::{ChatProvider, ChatRequest, ChatResponse, ModelDescriptor};
-use agent_openai_wire::{http_client, parse_reply, read_stream, request_payload, Stream};
-use anyhow::{anyhow, Context};
+use agent_openai_wire::{http_client, parse_reply, read_stream, refusal, request_payload, Stream};
+use anyhow::Context;
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
 
@@ -93,13 +93,7 @@ impl ChatProvider for DockerModelRunnerProvider {
             .context("failed to call Docker Model Runner chat API")?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(anyhow!(
-                "Docker Model Runner chat API returned {}: {}",
-                status,
-                body
-            ));
+            return Err(refusal(response, "Docker Model Runner chat API returned"));
         }
 
         let raw_response: Value = response
@@ -127,12 +121,9 @@ impl ChatProvider for DockerModelRunnerProvider {
             .context("failed to call Docker Model Runner streaming chat API")?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().unwrap_or_default();
-            return Err(anyhow!(
-                "Docker Model Runner streaming API returned {}: {}",
-                status,
-                body
+            return Err(refusal(
+                response,
+                "Docker Model Runner streaming API returned",
             ));
         }
 
