@@ -10,7 +10,6 @@ agent_chat_core = { workspace = true }
 agent_openai_wire = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "charset", "http2", "json", "rustls-no-provider", "system-proxy"] }
 serde_json = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
 rustls = { workspace = true, features = ["aws_lc_rs"] }
