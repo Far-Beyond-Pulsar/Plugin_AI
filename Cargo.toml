@@ -2,6 +2,8 @@
 name = "ai_plugin"
 version = "0.1.0"
 edition = "2021"
+authors = ["Far Beyond Pulsar"]
+repository = "https://github.com/Far-Beyond-Pulsar/Plugin_AI"
 license = "MPL-2.0"
 publish = false
 description = "The `pulsar.ai` plugin: the language model providers the agent chat connects to."
